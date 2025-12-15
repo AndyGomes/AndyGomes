@@ -10,16 +10,15 @@ This repo now includes a Python utility (`sitescraping/lotte_scraper.py`) that s
 
 ### Quick start
 
-1. Run the scraper from the `sitescraping` directory, pointing it at an HTML source (or JSON when available) that lists the hotel’s rooms:
+1. Run the scraper from the `sitescraping` directory, pointing it at an HTML source (or JSON when available) that lists the hotel’s rooms. Only the source is required—the scraper will infer the hotel code, name, and base URL from the link:
 
    ```bash
    python sitescraping/lotte_scraper.py \
        --source https://example.com/hotel/lotte-nyc/rooms/ \
-       --hotel-code LOTTE-NYC \
-       --hotel-name "Lotte Hotel New York" \
-       --base-url https://example.com/hotel/lotte-nyc/ \
        --output-sql ./lotte_seed.sql
    ```
+
+   You can still override `--hotel-code`, `--hotel-name`, or `--base-url` if you want specific values.
 
 2. Execute the generated SQL against your Postgres database:
 

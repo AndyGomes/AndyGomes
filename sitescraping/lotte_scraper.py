@@ -30,8 +30,9 @@ from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from html.parser import HTMLParser
 from typing import Iterable, List, Optional, Sequence
-from urllib.parse import urljoin
-from urllib.request import urlopen
+from urllib.error import HTTPError
+from urllib.parse import urljoin, urlparse
+from urllib.request import Request, urlopen
 
 logger = logging.getLogger(__name__)
 
@@ -163,9 +164,17 @@ def fetch_text(source: str) -> str:
         return path.read_text(encoding="utf-8")
 
     logger.info("Fetching %s", source)
-    with urlopen(source) as response:  # noqa: S310 - URL is provided by operator input
-        encoding = response.headers.get_content_charset() or "utf-8"
-        return response.read().decode(encoding, errors="replace")
+    request = Request(source, headers={"User-Agent": "Mozilla/5.0 (compatible; LotteScraper/1.0)"})
+    try:
+        with urlopen(request) as response:  # noqa: S310 - URL is provided by operator input
+            encoding = response.headers.get_content_charset() or "utf-8"
+            return response.read().decode(encoding, errors="replace")
+    except HTTPError as exc:  # pragma: no cover - network dependent
+        if exc.code == 403:
+            raise RuntimeError(
+                "Access forbidden (HTTP 403). Try running again with a URL that allows anonymous access or supply cookies."
+            ) from exc
+        raise
 
 
 def parse_date(value: str) -> dt.date:
@@ -632,12 +641,30 @@ def configure_logging(verbose: bool) -> None:
     logging.basicConfig(level=level, format="[%(levelname)s] %(message)s")
 
 
+def derive_defaults(source: str) -> tuple[str, str, str]:
+    """Infer hotel code, name, and base URL from the source when not provided."""
+
+    path = pathlib.Path(source)
+    if path.exists():
+        slug = path.stem or "hotel"
+        base_url = path.parent.as_posix()
+    else:
+        parsed = urlparse(source)
+        slug = pathlib.Path(parsed.path.rstrip("/")).name or (parsed.hostname or "hotel")
+        base_url = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else source
+
+    slug_clean = re.sub(r"[^A-Za-z0-9]+", "-", slug).strip("-") or "hotel"
+    hotel_code = slug_clean.upper()
+    hotel_name = slug_clean.replace("-", " ").title()
+    return hotel_code, hotel_name, base_url
+
+
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Scrape hotel data and emit SQL upserts for the Lotte schema.")
     parser.add_argument("--source", required=True, help="URL or local path containing room data (HTML or JSON).")
-    parser.add_argument("--hotel-code", required=True, help="Stable hotel code used as a natural key in the database.")
-    parser.add_argument("--hotel-name", required=True, help="Human friendly hotel name.")
-    parser.add_argument("--base-url", required=True, help="Base URL used to resolve relative image links.")
+    parser.add_argument("--hotel-code", help="Stable hotel code used as a natural key in the database.")
+    parser.add_argument("--hotel-name", help="Human friendly hotel name.")
+    parser.add_argument("--base-url", help="Base URL used to resolve relative image links.")
     parser.add_argument("--output-sql", default="lotte_seed.sql", help="Where to write the generated SQL file.")
     parser.add_argument("--cache-file", default=".lotte_scrape_cache.json", help="Path for the scrape cache used to detect removed rooms.")
     parser.add_argument("--verbose", action="store_true", help="Enable verbose logging.")
@@ -648,9 +675,14 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     args = parse_args(argv)
     configure_logging(args.verbose)
 
+    inferred_code, inferred_name, inferred_base = derive_defaults(args.source)
+    hotel_code = args.hotel_code or inferred_code
+    hotel_name = args.hotel_name or inferred_name
+    base_url = args.base_url or inferred_base
+
     cache_path = pathlib.Path(args.cache_file)
     previous = load_cache(cache_path)
-    hotel = parse_source(args.source, base_url=args.base_url, hotel_code=args.hotel_code, hotel_name=args.hotel_name)
+    hotel = parse_source(args.source, base_url=base_url, hotel_code=hotel_code, hotel_name=hotel_name)
 
     logger.info("Found %s rooms", len(hotel.rooms))
     sql = build_sql(hotel, previous)
